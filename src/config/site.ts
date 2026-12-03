@@ -10,7 +10,7 @@ export const site = {
   tagline: 'God Gives the Vision. We Build the Connections.',
   description:
     'Creative Design Networks designs and engineers websites, brands and digital products — then ships them. One studio from first sketch to live build.',
-  url: process.env.NEXT_PUBLIC_SITE_URL ?? 'https://www.creativedesignnetwork.com',
+  url: process.env.NEXT_PUBLIC_SITE_URL ?? 'https://www.creativedesignnetworks.com',
 
   /** Currency symbol used by every price in the app. */
   currency: '$',
