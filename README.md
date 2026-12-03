@@ -54,18 +54,27 @@ src/
     order/                 three-step order flow
     order/confirmation/    post-submission screen
     api/orders/            order submission, and the owner's list
-    api/orders/[reference]/ read one order, change its status
+    api/orders/[reference]/ read one order; the studio's one privileged write
     api/enquiries/         quote enquiries
-    admin/orders/          order review, gated by ADMIN_TOKEN
+    api/payments/status/   can this site take a card right now
+    api/webhooks/stripe/   the only place money is marked received
+    pay/                   where Stripe sends the customer back
+    admin/                 studio portal, gated by ADMIN_TOKEN
+    admin/orders/          incoming orders
+    admin/jobs/            jobs in flight
+    admin/archive/         completed work
   components/
     brand/                 the infinity mark and network composition
     layout/                header, mobile nav overlay, footer, page shell
     sections/              hero, about, capabilities, catalogue, work, process,
                            featured innovation, enquiry form, final CTA
     order/                 service detail, order flow, confirmation
+    admin/                 portal shell, overview, orders, jobs, archive
   config/                  ← everything the business owns
-  lib/                     order-types (pure, shared with the browser),
-                           orders (server), store, notify, rateLimit, admin
+  lib/                     order-types and payments (pure, shared with the
+                           browser), orders (server), order-admin (the rules
+                           for the studio's writes), stripe, store, notify,
+                           rateLimit, admin
   styles/                  theme tokens, global styles, shared primitives
 ```
 
@@ -75,6 +84,8 @@ src/
 | --- | --- |
 | `src/config/site.ts` | Name, tagline, contact details, socials, response window, budget bands, timelines, navigation, and the featured-innovation slot |
 | `src/config/pricing.ts` | Categories, services, packages, extras, turnarounds — the single source for the catalogue, detail pages and order total |
+| `src/config/payments.ts` | Payment plans and their instalment splits, the Stripe currency, and notes on third-party instalment credit |
+| `src/config/workflow.ts` | The delivery stages a job is tracked against in the portal, and when an untouched order is flagged |
 | `src/config/projects.ts` | Portfolio entries; `published: false` renders a structural slot |
 | `src/styles/theme.ts` | Colours, type, spacing, radii, breakpoints |
 
@@ -90,6 +101,9 @@ visible placeholder rather than invented content:
   innovation has no summary or role until you write them.
 - **The Kickstarter button is disabled** until `featuredInnovation.campaignUrl`
   holds a verified link.
+- **Payment plans are placeholder terms.** The splits in `payments.ts` are the
+  studio's own terms, not a fact about the business - confirm them before the
+  site goes live.
 - Contact details, socials and the response window are `null` until supplied.
 
 ## Ordering
@@ -139,25 +153,121 @@ Both transports are optional and dependency-free:
 - `RESEND_API_KEY` + `ORDER_NOTIFY_EMAIL` + `ORDER_FROM_EMAIL` — email via
   Resend's HTTP API
 
-### Reviewing orders
+## The studio portal
 
-`/admin/orders` lists submissions and moves them between `received`, `quoting`,
-`confirmed`, `in_progress`, `delivered` and `cancelled`. It is gated by
-`ADMIN_TOKEN` (16+ chars, compared with `timingSafeEqual`); the token is held in
-`sessionStorage` for the tab only, never a cookie or URL. Without the variable
-set, every admin route returns `503`.
+`/admin` is the team's side of the site. Nothing links to it, every page is
+`noindex, nofollow, nocache`, and it opens only with `ADMIN_TOKEN` (16+ chars,
+compared with `timingSafeEqual`). The token is held in `sessionStorage` for
+that tab alone - never a cookie, never the URL - and "Lock portal" clears it.
+Without the variable set, every admin route returns `503`.
+
+| Tab | What it is for |
+| --- | --- |
+| **Overview** | Counts, money recorded and outstanding, and a "needs attention" list: orders untouched past `attentionAfterHours`, overdue jobs, work in progress with nothing paid, delivered jobs still owed money. |
+| **Incoming** | Every stored order, filtered to the ones waiting on us. Set the agreed price on quoted work, read the brief, move the status. |
+| **Jobs** | Confirmed and in-progress work, soonest target date first: the stage checklist, owner, target date, staging link and a note history. |
+| **Completed** | Delivered and cancelled jobs as a record - what was delivered, what was received - read-only until deliberately reopened. |
+
+Every figure on those pages is counted from the stored orders. There is no
+second source of truth to drift, and nothing is projected or estimated.
 
 ```
-GET   /api/orders              list          x-admin-token
-GET   /api/orders/:reference   one order     x-admin-token
-PATCH /api/orders/:reference   { status }    x-admin-token
+GET   /api/orders              list                       x-admin-token
+GET   /api/orders/:reference   one order                  x-admin-token
+PATCH /api/orders/:reference   status / amount / job /    x-admin-token
+                               payment / note
 ```
+
+Every `PATCH` rule lives in `src/lib/order-admin.ts`, not in the route or the
+components, and a refused change says why. The rule that matters most: **money
+already marked as received is immutable.** Neither the price nor the plan can be
+rewritten under a recorded payment - unmark it first, deliberately.
+
+Delivery stages come from `src/config/workflow.ts` and are reconciled on every
+read, so adding or removing a stage never corrupts a job that is already
+running.
+
+## Paying for an order
+
+Money moves through **Stripe Checkout, one hosted session per instalment**.
+Card details are entered on Stripe and never touch this site or this server,
+and an instalment is marked as received by exactly one thing: Stripe's signed
+webhook. Not the page the customer lands on, not the act of sending a link.
+
+### The plans
+
+`src/config/payments.ts` holds them: pay in full, two instalments (50/50) or
+three (40/30/30, offered from $800 up). These are CDN's own terms, not a
+lender's - no credit agreement, no interest, no fee. The customer picks one on
+the review step and sees the exact schedule before submitting; the server
+prices it again from the config and stores that, so the page's arithmetic is
+never trusted. Instalments sum to the total exactly - the last one absorbs the
+rounding.
+
+### Taking a payment
+
+1. The studio opens the order in the portal and presses **Payment link** on an
+   instalment. The server builds a Stripe Checkout Session from the *stored*
+   amount - the request says which instalment, never how much - and saves the
+   returned URL against it.
+2. The studio sends that link. It is unguessable and Stripe expires it.
+3. The customer pays on Stripe and lands back on `/pay/complete`, which says
+   Stripe has the payment and stops there, because that is all it knows.
+4. Stripe POSTs `checkout.session.completed` to `/api/webhooks/stripe`. The
+   signature is verified, the instalment is marked paid with Stripe's payment
+   intent id, the link is cleared, and the studio is notified.
+
+The link is created by the studio rather than the customer on purpose: a public
+endpoint keyed on an order reference would let anyone who guessed a reference
+read back what a client is paying.
+
+### Why the webhook is the only source of truth
+
+- Retries and duplicate events are expected, so marking paid is idempotent: an
+  instalment already paid keeps its original timestamp.
+- If the order cannot be saved, the webhook returns `500` so Stripe retries. A
+  `200` from it means *recorded*, never *received the message*.
+- Delayed methods (bank debits) are not recorded on `completed` unless the
+  session really is paid; they wait for `async_payment_succeeded`.
+- A payment taken off-site - a bank transfer, say - is still marked by hand in
+  the portal, and the row says `recorded by hand` rather than `paid through
+  Stripe`. The two are never shown as the same thing.
+
+### Afterpay, Klarna and the rest
+
+Not configured in this codebase, deliberately. They are consumer **lenders**,
+enabled per account in the Stripe Dashboard under Settings > Payment methods;
+Checkout then offers whichever ones the customer and the amount qualify for,
+with no code change here. Worth knowing before you enable them: they are
+consumer-facing, region-restricted (US, CA, AU, NZ, UK) and capped per
+transaction, so a business client buying a $1,450 build is often not eligible,
+and Stripe decides that at the checkout rather than us.
+
+### With no Stripe keys set
+
+Liveness is derived from `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`
+existing - there is no flag to get wrong, and a secret key without a webhook
+secret counts as **not connected**, because money could leave an account with
+nothing to record it. With neither set:
+
+- no card details are collected anywhere, and no checkout is offered
+- the order flow says each instalment is invoiced, not charged, and asks the
+  server rather than trusting a build-time value
+- "received" in the portal is a record kept by hand, and the portal says so in
+  those words
+
+The portal also shows a standing warning while the keys are **test** keys, so
+nobody mistakes a test payment for a real one.
 
 ### Still not implemented, by design
 
-**File uploads** — the field is disabled until object storage is configured.
-**Payments** — the flow is quote-and-invoice; no provider is wired and no
-payment keys exist in the frontend. The architecture leaves room for both.
+**File uploads** - the field is disabled until object storage is configured.
+**Refunds** - issued in the Stripe Dashboard. The portal shows what was
+received; it does not reverse anything, so a refund is recorded by unmarking
+the instalment and noting why.
+**Customer self-service** - there is no customer login. A payment link is sent
+by the studio rather than fetched by the customer, which is why no public
+endpoint will tell you what an order owes.
 
 ## Accessibility and performance notes
 

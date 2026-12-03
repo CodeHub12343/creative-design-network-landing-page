@@ -41,6 +41,7 @@ export async function POST(request: Request) {
     timeline: String(payload.timeline ?? '').slice(0, 100),
     brief: String(payload.brief ?? '').trim().slice(0, 5000),
     consent: Boolean(payload.consent),
+    paymentPlanId: payload.paymentPlanId ? String(payload.paymentPlanId).slice(0, 40) : null,
     idempotencyKey: payload.idempotencyKey ? String(payload.idempotencyKey).slice(0, 100) : undefined,
   };
 

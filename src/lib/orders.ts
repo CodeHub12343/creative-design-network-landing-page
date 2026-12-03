@@ -1,8 +1,16 @@
 import { site } from '@/config/site';
 
 import { notifyOwner, notificationChannels } from './notify';
-import { orderReference, priceOrder, type Order, type OrderInput } from './order-types';
+import {
+  buildPayment,
+  newJob,
+  orderReference,
+  priceOrder,
+  type Order,
+  type OrderInput,
+} from './order-types';
 import { getStore } from './store';
+import { stripeLive } from './stripe';
 
 /**
  * Order submission — server only (it reaches the store and the network).
@@ -56,6 +64,15 @@ export async function submitOrder(input: OrderInput, currency: string): Promise<
     status: priced.quoteOnly ? 'quoting' : 'received',
     submittedAt: now.toISOString(),
     updatedAt: now.toISOString(),
+    /*
+     * Built from the config, never from the page: the customer picks a plan
+     * id and the server decides what it costs and when each part falls due.
+     */
+    payment: buildPayment(input.paymentPlanId ?? null, priced.amount, {
+      provider: stripeLive() ? 'stripe' : null,
+      live: stripeLive(),
+    }),
+    job: newJob(),
   };
 
   const stored = await store.create(order);
@@ -75,6 +92,12 @@ export async function submitOrder(input: OrderInput, currency: string): Promise<
     `${order.serviceName}${order.packageName ? ` — ${order.packageName}` : ''}`,
     order.extraNames.length ? `Extras: ${order.extraNames.join(', ')}` : 'Extras: none',
     `Amount: ${money}`,
+    order.payment ? `Payment plan: ${order.payment.planName}` : 'Payment: against the quote',
+    ...(order.payment
+      ? order.payment.schedule.map(
+          (row) => `  ${row.label}: ${currency}${row.amount.toLocaleString('en-US')} — ${row.due}`,
+        )
+      : []),
     `Timeline: ${order.timeline}`,
     `From: ${order.name} <${order.email}>`,
     '',

@@ -6,9 +6,11 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import styled, { keyframes } from 'styled-components';
 
 import { ArrowLeft, ArrowRight } from '@/components/brand/NetworkLoop';
+import { usePaymentStatus } from '@/components/payments/usePaymentStatus';
 import { getCategory, services } from '@/config/pricing';
 import { site } from '@/config/site';
 import { money } from '@/lib/money';
+import { defaultPlanId, plansFor, scheduleFor } from '@/lib/payments';
 import type { FieldErrors } from '@/lib/order-types';
 import { validateOrder } from '@/lib/order-types';
 import { focusedColumn, media } from '@/styles/media';
@@ -18,6 +20,7 @@ import {
   Glow,
   Hint,
   Input,
+  Pill,
   Rail,
   Textarea,
 } from '@/styles/primitives';
@@ -587,12 +590,53 @@ const FieldError = styled.p`
   color: ${({ theme }) => theme.color.emberText};
 `;
 
+/** The instalments under the chosen plan, shown before anything is submitted. */
+const PlanRows = styled.ul`
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 13px;
+    border: 1px solid ${({ theme }) => theme.color.lineSoft};
+    border-radius: ${({ theme }) => theme.radius.chip};
+  }
+
+  span[data-l] {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: ${({ theme }) => theme.color.text};
+  }
+
+  span[data-d] {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    font-weight: 400;
+    color: ${({ theme }) => theme.color.faint};
+  }
+
+  span[data-a] {
+    font-family: ${({ theme }) => theme.font.display};
+    font-size: 16px;
+    font-weight: 600;
+    color: ${({ theme }) => theme.color.cyanText};
+  }
+`;
+
 const titles = ['Build your order', 'Tell us about it', 'Review and submit'];
 const trail = ['Service', 'Brief', 'Review'];
 
 export function OrderFlow() {
   const params = useSearchParams();
   const router = useRouter();
+  /* Null until the server answers; no payment claim is made before then. */
+  const { live: cardsLive } = usePaymentStatus();
 
   const initialService =
     services.find((service) => service.slug === params.get('service')) ?? services[0];
@@ -612,6 +656,8 @@ export function OrderFlow() {
   const [email, setEmail] = useState('');
   const [brief, setBrief] = useState('');
   const [consent, setConsent] = useState(false);
+  /* Null until the customer picks one; the default for the price is used meanwhile. */
+  const [planChoice, setPlanChoice] = useState<string | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [problem, setProblem] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -628,6 +674,19 @@ export function OrderFlow() {
     .filter((extra) => extraIds.includes(extra.id))
     .reduce((sum, extra) => sum + extra.price, 0);
   const total = quoteOnly || !active ? null : active.price + extrasTotal;
+
+  /*
+   * The plans this total qualifies for, and the schedule for the chosen one.
+   * Both come from the same functions the server uses, so what is shown here
+   * is what gets stored, so this page never does its own money arithmetic.
+   */
+  const eligiblePlans = useMemo(() => plansFor(total), [total]);
+  const activePlanId = useMemo(() => {
+    if (planChoice && eligiblePlans.some((plan) => plan.id === planChoice)) return planChoice;
+    return defaultPlanId(total);
+  }, [planChoice, eligiblePlans, total]);
+  const schedule = useMemo(() => scheduleFor(activePlanId, total), [activePlanId, total]);
+  const activePlan = eligiblePlans.find((plan) => plan.id === activePlanId) ?? null;
 
   const chosenExtras = useMemo(
     () => service.extras.filter((extra) => extraIds.includes(extra.id)).map((extra) => extra.name),
@@ -661,6 +720,7 @@ export function OrderFlow() {
       timeline,
       brief,
       consent,
+      paymentPlanId: activePlanId,
       idempotencyKey,
     };
 
@@ -972,6 +1032,44 @@ export function OrderFlow() {
         {step === 3 && (
           <StepPanel key="step-3" $dir={dir}>
             <Gutter>
+            {eligiblePlans.length > 0 && (
+              <>
+                <GroupLabel>HOW YOU WOULD LIKE TO PAY</GroupLabel>
+                <Chips role="group" aria-label="Payment plan">
+                  {eligiblePlans.map((plan) => (
+                    <Pill
+                      key={plan.id}
+                      type="button"
+                      $on={activePlanId === plan.id}
+                      aria-pressed={activePlanId === plan.id}
+                      onClick={() => setPlanChoice(plan.id)}
+                    >
+                      {plan.name}
+                    </Pill>
+                  ))}
+                </Chips>
+                {activePlan && <Hint style={{ marginTop: 8 }}>{activePlan.blurb}</Hint>}
+                <PlanRows>
+                  {schedule.map((row) => (
+                    <li key={row.id}>
+                      <span data-l>
+                        {row.label}
+                        <span data-d>{row.due}</span>
+                      </span>
+                      <span data-a>{money(row.amount)}</span>
+                    </li>
+                  ))}
+                </PlanRows>
+                {cardsLive !== null && (
+                  <Hint style={{ marginTop: 10 }}>
+                    {cardsLive
+                      ? 'Nothing is charged now. Once the scope and price are confirmed, each instalment gets its own secure Stripe link — your card details are entered on Stripe, never on this site.'
+                      : 'No card details are taken on this site. Each instalment is invoiced to you, and nothing is due until the scope and price are confirmed in writing.'}
+                  </Hint>
+                )}
+              </>
+            )}
+
             <Receipt>
               <ReceiptHead>
                 <div>
@@ -1011,6 +1109,10 @@ export function OrderFlow() {
                   { k: 'Package', v: quoteOnly ? 'Quoted' : active?.name ?? '—' },
                   { k: 'Extras', v: chosenExtras.length ? chosenExtras.join(', ') : 'None' },
                   { k: 'Timeline', v: site.timelines.find((t) => t.id === timeline)?.label ?? '—' },
+                  {
+                    k: 'Payment',
+                    v: activePlan ? activePlan.name : 'Against the quote',
+                  },
                   { k: 'Contact', v: email || 'Not given yet' },
                 ].map((row) => (
                   <div key={row.k} data-row>
@@ -1032,7 +1134,8 @@ export function OrderFlow() {
                 <li>It is saved with a unique reference and a status</li>
                 <li>The studio is alerted on its configured channel</li>
                 <li>Re-submitting cannot create a second order</li>
-                <li>File uploads and online payment are not live yet</li>
+                <li>Your payment plan is recorded with it, priced by the server</li>
+                <li>File uploads from this page are not live yet</li>
               </ul>
               <p data-foot>
                 If any of that fails, you will see the error here and nothing is recorded — no screen

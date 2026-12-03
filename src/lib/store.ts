@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import type { Order, OrderStatus } from './order-types';
+import type { Order } from './order-types';
 
 /**
  * Order persistence.
@@ -18,6 +18,12 @@ import type { Order, OrderStatus } from './order-types';
  * disappearing.
  */
 
+/**
+ * The fields the studio may change after an order is stored. Everything else
+ * about an order is settled at submission and never rewritten.
+ */
+export type OrderPatch = Partial<Pick<Order, 'status' | 'amount' | 'payment' | 'job'>>;
+
 export interface OrderStore {
   readonly name: string;
   /** Saves a new order. Returns false if the reference already exists. */
@@ -26,7 +32,8 @@ export interface OrderStore {
   findByIdempotencyKey(key: string): Promise<Order | null>;
   get(reference: string): Promise<Order | null>;
   list(): Promise<Order[]>;
-  setStatus(reference: string, status: OrderStatus): Promise<Order | null>;
+  /** Applies a patch and stamps updatedAt. Returns null if there is no such order. */
+  update(reference: string, patch: OrderPatch): Promise<Order | null>;
 }
 
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -88,15 +95,15 @@ export const jsonFileStore: OrderStore = {
     return orders.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
   },
 
-  setStatus(reference, status) {
+  update(reference, patch) {
     return exclusive(async () => {
       const orders = await readAll();
-      const found = orders.find((order) => order.reference === reference);
-      if (!found) return null;
-      found.status = status;
-      found.updatedAt = new Date().toISOString();
+      const index = orders.findIndex((order) => order.reference === reference);
+      if (index === -1) return null;
+      const next = { ...orders[index], ...patch, updatedAt: new Date().toISOString() };
+      orders[index] = next;
       await writeAll(orders);
-      return found;
+      return next;
     });
   },
 };
@@ -116,7 +123,7 @@ const nullStore: OrderStore = {
   async list() {
     return [];
   },
-  async setStatus() {
+  async update() {
     return null;
   },
 };

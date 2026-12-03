@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { adminConfigured, isAdmin } from '@/lib/admin';
-import { ORDER_STATUSES, type OrderStatus } from '@/lib/orders';
+import { applyAdminPatch, type AdminPatchBody } from '@/lib/order-admin';
 import { getStore } from '@/lib/store';
 
 export const runtime = 'nodejs';
@@ -35,31 +35,41 @@ export async function GET(request: Request, { params }: { params: Promise<{ refe
   return NextResponse.json({ ok: true, order });
 }
 
-/** PATCH /api/orders/:reference — move an order through its statuses. */
+/**
+ * PATCH /api/orders/:reference — the studio's one privileged write: status,
+ * agreed amount, payment plan and recorded instalments, delivery tracking and
+ * notes. Every rule lives in `applyAdminPatch`; a refusal says why.
+ */
 export async function PATCH(request: Request, { params }: { params: Promise<{ reference: string }> }) {
   const denied = guard(request);
   if (denied) return denied;
 
   const { reference } = await params;
 
-  let body: { status?: string };
+  let body: AdminPatchBody;
   try {
-    body = (await request.json()) as { status?: string };
+    body = (await request.json()) as AdminPatchBody;
   } catch {
     return NextResponse.json({ ok: false, message: 'Malformed request body.' }, { status: 400 });
   }
 
-  const status = String(body.status ?? '') as OrderStatus;
-  if (!ORDER_STATUSES.includes(status)) {
-    return NextResponse.json(
-      { ok: false, message: `Status must be one of: ${ORDER_STATUSES.join(', ')}.` },
-      { status: 422 },
-    );
+  const store = getStore();
+  const order = await store.get(reference);
+  if (!order) {
+    return NextResponse.json({ ok: false, message: 'No order with that reference.' }, { status: 404 });
   }
 
-  const updated = await getStore().setStatus(reference, status);
+  const outcome = applyAdminPatch(order, body);
+  if (!outcome.ok) {
+    return NextResponse.json({ ok: false, message: outcome.message }, { status: outcome.status });
+  }
+
+  const updated = await store.update(reference, outcome.patch);
   if (!updated) {
-    return NextResponse.json({ ok: false, message: 'No order with that reference.' }, { status: 404 });
+    return NextResponse.json(
+      { ok: false, message: 'The order could not be saved, so nothing was changed.' },
+      { status: 503 },
+    );
   }
 
   return NextResponse.json({ ok: true, order: updated });

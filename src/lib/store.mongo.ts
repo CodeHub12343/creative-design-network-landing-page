@@ -1,7 +1,7 @@
 import { MongoClient, type Collection, type Db } from 'mongodb';
 
-import type { Order, OrderStatus } from './order-types';
-import type { OrderStore } from './store';
+import type { Order } from './order-types';
+import type { OrderPatch, OrderStore } from './store';
 
 /**
  * MongoDB driver for `OrderStore`.
@@ -114,11 +114,11 @@ export const mongoStore: OrderStore = {
     return found.map((document) => strip(document) as Order);
   },
 
-  async setStatus(reference: string, status: OrderStatus) {
+  async update(reference: string, patch: OrderPatch) {
     const collection = await orders();
     const updated = await collection.findOneAndUpdate(
       { reference },
-      { $set: { status, updatedAt: new Date().toISOString() } },
+      { $set: { ...patch, updatedAt: new Date().toISOString() } },
       { returnDocument: 'after' },
     );
     return strip(updated as (Order & { _id?: unknown }) | null);
