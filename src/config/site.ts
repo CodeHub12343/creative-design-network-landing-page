@@ -35,8 +35,12 @@ export const site = {
     webhookUrl: process.env.ORDER_NOTIFY_WEBHOOK ?? null,
   },
 
-  /** Budget bands offered in the enquiry form. */
-  budgetBands: ['[BAND 1]', '[BAND 2]', '[BAND 3]', 'Not sure'],
+  /** Budget bands offered in the enquiry form, lowest first. The LAST entry is
+   * the default, so an untouched form reports "not answered" rather than the
+   * cheapest band. Derived from the price list in pricing.ts: the smallest
+   * package starts at $350, the largest at $1,490, and a package plus add-ons
+   * passes $1,500. */
+  budgetBands: ['Under $500', '$500–$1,000', '$1,000–$1,500', 'Over $1,500', 'Not sure'],
 
   timelines: [
     { id: 'asap', label: 'As soon as possible' },

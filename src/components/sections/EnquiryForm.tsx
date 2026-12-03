@@ -67,11 +67,13 @@ const Pills = styled.div`
 
 const Segments = styled.div`
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 `;
 
 const Segment = styled(Pill)`
-  flex: 1 1 0;
+  /* basis, not 0, so five bands wrap on a phone instead of crushing. */
+  flex: 1 1 96px;
   justify-content: center;
   min-height: 46px;
   padding: 0 6px;
@@ -106,7 +108,8 @@ type Phase = 'idle' | 'sending' | 'error' | 'sent';
 
 export function EnquiryForm() {
   const [interest, setInterest] = useState('advise');
-  const [budget, setBudget] = useState<string>(site.budgetBands[0]);
+  // The last band is the "not sure" one: the honest default for a field nobody touched.
+  const [budget, setBudget] = useState<string>(site.budgetBands[site.budgetBands.length - 1]);
   const [timeline, setTimeline] = useState<string>(site.timelines[0].id);
   const [phase, setPhase] = useState<Phase>('idle');
   const [errors, setErrors] = useState<EnquiryErrors>({});
